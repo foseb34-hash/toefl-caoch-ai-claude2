@@ -3,6 +3,7 @@
  *   GET  /api/status      : état du service
  *   POST /api/transcribe  : audio (WAV conseillé) -> texte (Whisper)
  *   POST /api/analyze     : { task, text, context } -> analyse JSON
+ *   POST /api/generate    : { type } -> nouvel exercice au format de data.js
  * Tout le reste est servi depuis ./public par le binding ASSETS.
  */
 
@@ -169,6 +170,240 @@ async function analyze(request, env) {
   return json({ ok: true, result: sanitize(parsed) });
 }
 
+/* ---------- Génération d'exercices ---------- */
+const DEFAULT_GEN_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+
+const TOPICS = {
+  campus: ['library services', 'course registration', 'student housing', 'campus dining', 'a student club event',
+    'a laboratory assignment', 'a group project', 'internship applications', 'the campus fitness center', 'a lost item',
+    'a bike rental program', 'the tutoring center', 'a class schedule change', 'a field trip', 'student health services',
+    'a printing problem', 'a scholarship deadline', 'a volunteer program', 'a parking permit', 'a study abroad meeting'],
+  academic: ['marine biology', 'urban planning', 'cognitive psychology', 'astronomy', 'economic history', 'linguistics',
+    'renewable energy', 'archaeology', 'ecology', 'art history', 'public health', 'geology', 'the sociology of work',
+    'animal behavior', 'materials science', 'ancient trade routes', 'climate science', 'neuroscience',
+    'the history of agriculture', 'architecture', 'microbiology', 'media studies', 'volcanology', 'plant biology']
+};
+const pick = (items) => items[Math.floor(Math.random() * items.length)];
+const shuffle = (items) => {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+};
+
+const GEN_SYSTEM = [
+  'You write original practice material for the TOEFL iBT (2026 format) for French-speaking learners.',
+  'Reply ONLY with one valid JSON object: no markdown, no comments, no text around it.',
+  'English content must be natural, factually sound and at B2 to C1 level.',
+  'The fields "explanation", "skill", "structure" and "focus" must be written in French.',
+  'Every multiple-choice question has exactly 4 choices; exactly one is clearly correct according to the material,',
+  'the three distractors are plausible but clearly wrong. Explanations never mention letters or positions of choices.'
+].join(' ');
+
+const MCQ = '{"question": "...", "choices": ["...", "...", "...", "..."], "answer": 0, "explanation": "pourquoi, en français, en citant le texte", "skill": "Idée principale | Détail | Inférence | Vocabulaire en contexte | Fonction rhétorique | But"}';
+
+const GEN = {
+  cloze: { topics: 'academic', prompt: (t) => `Write a short academic paragraph about ${t}: 80 to 100 words, 5 or 6 sentences, no proper names after the first sentence. JSON: {"title": "short title", "text": "the paragraph"}` },
+  daily: { topics: 'campus', prompt: (t) => `Write a short everyday document a university student might read about ${t}. Choose one type: Notice, Email, Text message, Advertisement, Schedule or Menu. 50 to 90 words, with concrete details (times, places, conditions, one exception). Then write 2 questions about it. JSON: {"type": "Notice", "title": "short title", "heading": "document heading or email subject", "text": "the document", "questions": [${MCQ}, ${MCQ}]}` },
+  academic: { topics: 'academic', prompt: (t) => `Write an academic reading passage about ${t}: 150 to 200 words, a clear main idea, one example and one contrast. Then write 3 questions: main idea; a detail or vocabulary-in-context question; an inference or rhetorical-purpose question. JSON: {"title": "...", "text": "...", "questions": [${MCQ}, ${MCQ}, ${MCQ}]}` },
+  short: { topics: 'campus', prompt: (t) => `Write one short spoken sentence (6 to 14 words) a student or professor might say about ${t}: a question, request, suggestion or remark. Then 4 possible replies: exactly one natural and appropriate reply, and three distractors that reuse words from the sentence or answer a different question. JSON: {"sentence": "...", "choices": ["...", "...", "...", "..."], "answer": 0, "explanation": "pourquoi, en français"}` },
+  conversation: { topics: 'campus', prompt: (t) => `Write a campus conversation about ${t} between a student and a staff member or professor: 6 to 8 short turns with a problem, a solution and a next step. Then 2 questions: the purpose of the conversation, and what the student will do next or a key detail. JSON: {"title": "...", "script": [["Student", "..."], ["Advisor", "..."]], "questions": [${MCQ}, ${MCQ}]}` },
+  announcement: { topics: 'campus', prompt: (t) => `Write a spoken campus announcement about ${t}: 60 to 90 words, with a change, a reason and an instruction. Then 2 questions. JSON: {"title": "...", "text": "...", "questions": [${MCQ}, ${MCQ}]}` },
+  talk: { topics: 'academic', prompt: (t) => `Write a short spoken lecture excerpt about ${t}, as a professor would say it: 150 to 200 words with a definition, an example and a conclusion. Then 3 questions: main idea, purpose of the example, inference. JSON: {"title": "...", "text": "...", "questions": [${MCQ}, ${MCQ}, ${MCQ}]}` },
+  build: { topics: 'campus', prompt: (t) => `Write a mini-dialogue about ${t}. Person A asks a question of 5 to 12 words. Person B answers with ONE grammatically rich sentence of 9 to 14 words (for example an indirect question, a subordinate clause, a modal or a time clause). JSON: {"prompt": "A's question", "answer": "B's sentence, ending with a period", "structure": "structure grammaticale, en français", "focus": "point de grammaire clé, en français"}` },
+  email: { topics: 'campus', prompt: (t) => `Write a TOEFL "Write an Email" task about ${t}: a realistic situation and three things the student must do in the email. JSON: {"to": "recipient role", "context": "the situation in 1 or 2 sentences, addressed to the student (You ...)", "tasks": ["...", "...", "..."]}` },
+  discussion: { topics: 'academic', prompt: (t) => `Write a TOEFL "Academic Discussion" task related to ${t}: the professor's post (2 to 4 sentences ending with a debatable question) and two student replies (1 or 2 sentences each) with opposite views. JSON: {"prompt": "professor's post", "students": [["FirstName", "reply"], ["FirstName", "reply"]]}` },
+  repeat: { topics: 'campus', prompt: (t) => `Write one clear, natural sentence of 8 to 14 words that a campus guide or professor might say about ${t}, for a listen-and-repeat exercise. JSON: {"sentence": "..."}` },
+  interview: { topics: 'campus', prompt: (t) => `Write a TOEFL "Take an Interview" set about ${t}: 4 questions that go from personal experience to opinion. JSON: {"topic": "short topic title", "questions": ["...", "...", "...", "..."]}` }
+};
+
+const MCQ_TYPES = new Set(['daily', 'academic', 'short', 'conversation', 'announcement', 'talk']);
+
+class Invalid extends Error {}
+const need = (value, min, max, what) => {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (text.length < min || text.length > max) throw new Invalid(`${what} invalide`);
+  return text;
+};
+const wordsOf = (text) => text.split(/\s+/).filter(Boolean).length;
+
+/** Convertit une question du modèle au format de l'application et mélange les choix. */
+function toQuestion(q) {
+  const question = need(q?.question, 5, 300, 'question');
+  const choices = (Array.isArray(q?.choices) ? q.choices : []).map((choice) => need(choice, 1, 200, 'choix'));
+  if (choices.length !== 4 || new Set(choices.map((c) => c.toLowerCase())).size !== 4) throw new Invalid('choix');
+  let answer = q.answer;
+  if (typeof answer === 'string') {
+    const trimmed = answer.trim();
+    answer = /^[A-D]$/i.test(trimmed)
+      ? 'ABCD'.indexOf(trimmed.toUpperCase())
+      : /^\d$/.test(trimmed) ? Number(trimmed) : choices.findIndex((c) => c.toLowerCase() === trimmed.toLowerCase());
+  }
+  if (!Number.isInteger(answer) || answer < 0 || answer > 3) throw new Invalid('réponse');
+  const order = shuffle([0, 1, 2, 3]);
+  return [question, order.map((i) => choices[i]), order.indexOf(answer), { explanation: clip(q.explanation, 500), skill: clip(q.skill, 60) }];
+}
+const toQuestions = (list, count) => {
+  if (!Array.isArray(list) || list.length < count) throw new Invalid('questions');
+  return list.slice(0, count).map(toQuestion);
+};
+const pair = (item, what) => (Array.isArray(item)
+  ? [need(item[0], 1, 30, what), need(item[1], 2, 400, what)]
+  : [need(item?.speaker ?? item?.name, 1, 30, what), need(item?.text ?? item?.reply, 2, 400, what)]);
+
+/** Complete the Words : les mots à compléter sont choisis par le code, pas par le modèle. */
+function makeCloze(title, rawText) {
+  const text = need(rawText, 300, 1200, 'texte');
+  const firstEnd = text.search(/[.!?]\s/) + 1;
+  if (firstEnd <= 0) throw new Invalid('texte');
+  const candidates = [...text.matchAll(/[A-Za-z]+/g)]
+    .filter((m) => m.index > firstEnd && m[0].length >= 4 && m[0] === m[0].toLowerCase());
+  const count = Math.min(7, candidates.length);
+  if (count < 5) throw new Invalid('texte');
+  const step = candidates.length / count;
+  const chosen = Array.from({ length: count }, (_, k) => candidates[Math.floor(k * step)]);
+  let out = '';
+  let last = 0;
+  const blanks = chosen.map((m, i) => {
+    const word = m[0];
+    const cut = Math.floor(word.length / 2);
+    out += `${text.slice(last, m.index)}{{${i}}}`;
+    last = m.index + word.length;
+    return { prefix: word.slice(0, cut), missing: word.slice(cut), explanation: '' };
+  });
+  out += text.slice(last);
+  return { title: need(title, 1, 80, 'titre'), text: out, blanks };
+}
+
+/** Build a Sentence : la phrase est découpée en groupes par le code, donc la solution est toujours cohérente. */
+function makeBuild(raw) {
+  let answer = need(raw?.answer, 20, 200, 'phrase');
+  if (!/[.?!]$/.test(answer)) answer += '.';
+  const ending = answer.slice(-1);
+  const body = answer.slice(0, -1).trim();
+  let starter = '';
+  let rest = body;
+  const match = body.match(/^((?:yes|no|sure|not yet|of course|actually|well|honestly|unfortunately|i'm not sure|i am not sure)[^,]{0,12},)\s+(.+)$/i);
+  if (match && wordsOf(match[2]) >= 6) { starter = match[1]; rest = match[2]; }
+  const words = rest.split(' ');
+  if (words.length < 5 || words.length > 18) throw new Invalid('phrase');
+  const count = words.length >= 8 ? 5 : 4;
+  const base = Math.floor(words.length / count);
+  const extra = words.length % count;
+  const tiles = [];
+  let position = 0;
+  for (let i = 0; i < count; i += 1) {
+    const size = base + (i < extra ? 1 : 0);
+    tiles.push(words.slice(position, position + size).join(' '));
+    position += size;
+  }
+  return {
+    prompt: need(raw.prompt, 5, 200, 'question'),
+    starter,
+    tiles,
+    answer: `${starter ? `${starter} ` : ''}${rest}${ending}`,
+    analysis: { structure: clip(raw.structure, 200), focus: clip(raw.focus, 300) }
+  };
+}
+
+const NORMALIZE = {
+  cloze: (o) => makeCloze(o.title, o.text),
+  daily: (o) => ({
+    type: clip(o.type, 30) || 'Notice',
+    title: need(o.title, 1, 80, 'titre'),
+    heading: clip(o.heading, 120) || clip(o.title, 80),
+    text: need(o.text, 120, 900, 'texte'),
+    questions: toQuestions(o.questions, 2)
+  }),
+  academic: (o) => ({ title: need(o.title, 1, 80, 'titre'), text: need(o.text, 600, 2000, 'texte'), questions: toQuestions(o.questions, 3) }),
+  short: (o) => toQuestion({ question: o.sentence, choices: o.choices, answer: o.answer, explanation: o.explanation, skill: 'Réagir à une phrase' }),
+  conversation: (o) => {
+    const script = (Array.isArray(o.script) ? o.script : []).map((line) => pair(line, 'réplique'));
+    if (script.length < 4 || script.length > 12) throw new Invalid('conversation');
+    return { title: need(o.title, 1, 80, 'titre'), script, questions: toQuestions(o.questions, 2) };
+  },
+  announcement: (o) => ({ title: need(o.title, 1, 80, 'titre'), text: need(o.text, 200, 900, 'texte'), questions: toQuestions(o.questions, 2) }),
+  talk: (o) => ({ title: need(o.title, 1, 80, 'titre'), text: need(o.text, 500, 2000, 'texte'), questions: toQuestions(o.questions, 3) }),
+  build: makeBuild,
+  email: (o) => {
+    const tasks = (Array.isArray(o.tasks) ? o.tasks : []).map((task) => need(task, 3, 200, 'consigne'));
+    if (tasks.length < 3) throw new Invalid('consignes');
+    return { to: need(o.to, 2, 60, 'destinataire'), context: need(o.context, 20, 500, 'situation'), tasks: tasks.slice(0, 3) };
+  },
+  discussion: (o) => {
+    const students = (Array.isArray(o.students) ? o.students : []).map((item) => pair(item, 'étudiant'));
+    if (students.length < 2) throw new Invalid('étudiants');
+    return { prompt: need(o.prompt, 40, 800, 'question'), students: students.slice(0, 2) };
+  },
+  repeat: (o) => {
+    const sentence = need(o.sentence ?? o.text, 20, 160, 'phrase');
+    if (wordsOf(sentence) < 6 || wordsOf(sentence) > 18) throw new Invalid('phrase');
+    return sentence;
+  },
+  interview: (o) => {
+    const questions = (Array.isArray(o.questions) ? o.questions : []).map((q) => need(q, 8, 200, 'question'));
+    if (questions.length < 4) throw new Invalid('questions');
+    return { topic: need(o.topic, 2, 60, 'thème'), questions: questions.slice(0, 4) };
+  }
+};
+
+/** Le modèle répond lui-même aux questions : si sa réponse diffère du corrigé, l'exercice est rejeté. */
+async function answersMatch(env, model, type, exercise) {
+  const material = type === 'short'
+    ? `Sentence heard: ${exercise[0]}`
+    : type === 'conversation' ? exercise.script.map(([speaker, text]) => `${speaker}: ${text}`).join('\n') : exercise.text;
+  const questions = type === 'short' ? [['Choose the best response.', exercise[1], exercise[2]]] : exercise.questions;
+  const prompt = `Material:\n${material}\n\n${questions.map((q, i) => `Q${i + 1}. ${q[0]}\n${q[1].map((c, j) => `${j}) ${c}`).join('\n')}`).join('\n\n')}\n\nAnswer every question. Reply only with JSON: {"answers": [index, ...]} using the 0-based index of the correct choice.`;
+  const output = await env.AI.run(model, {
+    messages: [{ role: 'system', content: 'You are a careful test taker. Reply only with valid JSON.' }, { role: 'user', content: prompt }],
+    max_tokens: 80,
+    temperature: 0
+  });
+  const parsed = parseModelJSON(output?.response ?? output?.result?.response ?? output);
+  if (!Array.isArray(parsed?.answers)) return true; // vérification impossible : on garde l'exercice
+  return questions.every((q, i) => Number(parsed.answers[i]) === q[2]);
+}
+
+async function generate(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return fail(400, 'Requête invalide.'); }
+  const spec = GEN[body?.type];
+  if (!spec) return fail(400, 'Type d’exercice inconnu.');
+  const model = env.GENERATION_MODEL || DEFAULT_GEN_MODEL;
+  let serviceDown = false;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const topic = pick(TOPICS[spec.topics]);
+    let exercise;
+    try {
+      const output = await env.AI.run(model, {
+        messages: [{ role: 'system', content: GEN_SYSTEM }, { role: 'user', content: spec.prompt(topic) }],
+        max_tokens: 1800,
+        temperature: 0.8
+      });
+      const raw = parseModelJSON(output?.response ?? output?.result?.response ?? output);
+      if (!raw) continue;
+      exercise = NORMALIZE[body.type](raw);
+    } catch (error) {
+      if (!(error instanceof Invalid)) { serviceDown = true; console.error('generate', error); }
+      continue;
+    }
+    if (MCQ_TYPES.has(body.type)) {
+      try {
+        if (!(await answersMatch(env, model, body.type, exercise))) continue;
+      } catch (error) {
+        console.error('verify', error);
+      }
+    }
+    return json({ ok: true, exercise, topic });
+  }
+  return fail(502, serviceDown
+    ? 'Le service de génération est indisponible pour le moment (quota atteint ou modèle inaccessible). Réessaie plus tard.'
+    : 'L’exercice généré n’était pas assez fiable. Réessaie : un nouveau sujet sera tiré.');
+}
+
 /* ---------- Routage ---------- */
 export default {
   async fetch(request, env) {
@@ -178,13 +413,20 @@ export default {
     try {
       if (url.pathname === '/api/status') {
         if (request.method !== 'GET') return fail(405, 'Méthode non autorisée.');
-        return json({ ok: true, online: Boolean(env.AI), transcription: 'Whisper', analysis: env.ANALYSIS_MODEL || DEFAULT_MODEL });
+        return json({
+          ok: true,
+          online: Boolean(env.AI),
+          transcription: 'Whisper',
+          analysis: env.ANALYSIS_MODEL || DEFAULT_MODEL,
+          generation: env.GENERATION_MODEL || DEFAULT_GEN_MODEL
+        });
       }
-      if (url.pathname === '/api/transcribe' || url.pathname === '/api/analyze') {
+      const handlers = { '/api/transcribe': transcribe, '/api/analyze': analyze, '/api/generate': generate };
+      if (handlers[url.pathname]) {
         if (request.method !== 'POST') return fail(405, 'Méthode non autorisée.');
         if (!env.AI) return fail(503, 'Workers AI n’est pas configuré sur ce Worker (binding « AI » manquant).');
         if (overLimit(request)) return fail(429, 'Limite horaire atteinte. Réessaie dans une heure.');
-        return url.pathname === '/api/transcribe' ? await transcribe(request, env) : await analyze(request, env);
+        return await handlers[url.pathname](request, env);
       }
       return fail(404, 'Route inconnue.');
     } catch (error) {

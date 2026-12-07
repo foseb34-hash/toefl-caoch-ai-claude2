@@ -1,3 +1,15 @@
+# Version 7.1 : exercices générés par l’IA
+
+- Nouvelle route `POST /api/generate` dans `worker.js` : crée un exercice inédit pour chacun des 12 types,
+  sur un sujet tiré au hasard, avec le modèle `GENERATION_MODEL` (Llama 3.3 70B par défaut).
+- Validation côté serveur, choix mélangés, mots à compléter et découpage des phrases faits par le code,
+  vérification des QCM par une seconde lecture du modèle (exercice rejeté si sa réponse diffère du corrigé).
+- Interface : bouton « Générer avec l’IA » sur chaque exercice, badge « Généré par l’IA », bouton « Générer un autre »,
+  retour à la banque en un clic. Adresse dédiée : `#/training/Reading/daily/ai`.
+- Le dernier exercice généré de chaque type est conservé dans le navigateur ; la progression note les exercices IA.
+- Fichiers modifiés : `worker.js`, `wrangler.jsonc`, `public/common.js`, `public/web-app.js`, `public/style.css`,
+  `README.md`, `CHANGELOG.md`.
+
 # Version 7 : corrections et refonte
 
 ## Pourquoi le site ne fonctionnait pas

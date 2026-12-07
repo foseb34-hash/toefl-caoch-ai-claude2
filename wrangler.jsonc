@@ -5,8 +5,13 @@
   "compatibility_date": "2026-11-25",
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
   "ai": { "binding": "AI" },
-  // Modèle utilisé pour corriger l'écrit et l'oral. Pour des retours plus fins (mais plus coûteux en quota gratuit),
+  // ANALYSIS_MODEL corrige l'écrit et l'oral. Pour des retours plus fins (mais plus coûteux en quota gratuit),
   // essaie "@cf/meta/llama-3.3-70b-instruct-fp8-fast".
-  "vars": { "ANALYSIS_MODEL": "@cf/meta/llama-3.1-8b-instruct-fp8-fast" },
+  // GENERATION_MODEL crée les nouveaux exercices : un grand modèle donne des questions bien plus fiables.
+  // Pour économiser le quota gratuit, remplace-le par "@cf/meta/llama-3.1-8b-instruct-fp8-fast".
+  "vars": {
+    "ANALYSIS_MODEL": "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+    "GENERATION_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+  },
   "observability": { "enabled": true }
 }
