@@ -292,6 +292,17 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .pager a:hover { border-color: var(--sec); color: var(--sec); }
 .instructions { color: var(--ink-2); max-width: 70ch; margin-bottom: 22px; }
+.sheet-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; flex: none; }
+.sheet-tools .btn { min-height: 38px; padding: 7px 14px; font-size: 14.5px; }
+.ai-badge {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 5px 11px; border-radius: 999px;
+  background: color-mix(in srgb, var(--sec) 10%, white); color: var(--sec);
+  font-size: 13.5px; font-weight: 700;
+}
+.ai-badge::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: currentColor; }
+.gen-status:empty { display: none; }
+.gen-status { margin: 4px 0 18px; }
 
 .split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 36px; align-items: start; }
 .passage-col { position: sticky; top: 84px; max-height: calc(100vh - 110px); overflow: auto; }
@@ -608,6 +619,7 @@ body.exam[data-section="Speaking"] { --sec: var(--speaking); }
   .hero { padding: 24px; }
   .sheet { padding: 20px 18px 24px; }
   .sheet-head { flex-direction: column; }
+  .sheet-tools { justify-content: flex-start; margin-bottom: 12px; }
   .sheet-head h2 { font-size: 22px; }
   .panel { padding: 20px; }
   .cloze { font-size: 18px; }

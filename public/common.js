@@ -446,7 +446,28 @@
         body: JSON.stringify(payload),
         timeout: 60000
       });
+    },
+    generate(type) {
+      return C.api.call('/api/generate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type }),
+        timeout: 120000
+      });
     }
+  };
+
+  /* ---------- Exercices générés par l'IA (le dernier de chaque type est gardé) ---------- */
+  const GEN_KEY = 'toeflCoach.generated';
+  C.loadGenerated = (subId) => {
+    try { return JSON.parse(localStorage.getItem(GEN_KEY) || '{}')[subId] || null; } catch { return null; }
+  };
+  C.saveGenerated = (subId, exercise) => {
+    try {
+      const all = JSON.parse(localStorage.getItem(GEN_KEY) || '{}');
+      all[subId] = { exercise, t: Date.now() };
+      localStorage.setItem(GEN_KEY, JSON.stringify(all));
+    } catch { /* stockage indisponible */ }
   };
   let aiPromise = null;
   C.checkAI = (force = false) => {

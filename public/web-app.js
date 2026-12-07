@@ -84,6 +84,7 @@
   const recorderBlock = (maxSeconds) => C.recorderBlock('main', maxSeconds);
 
   function nextLink(label = 'Exercice suivant') {
+    if (current?.ai) return '<button type="button" class="btn btn-sec" data-action="generate">Générer un autre exercice</button>';
     return current?.nextHref ? `<a class="btn btn-sec" href="${current.nextHref}">${label}</a>` : '';
   }
 
@@ -216,7 +217,7 @@
       audios.main = [{ text: sentence }];
       current.target = sentence;
       return {
-        title: `Phrase ${current.index + 1}`,
+        title: current.ai ? 'Nouvelle phrase' : `Phrase ${current.index + 1}`,
         instructions: 'Écoute la phrase, puis enregistre-toi en la répétant le plus fidèlement possible. La phrase reste masquée, comme à l’examen.',
         body: `${listenBlock('main', 'Écouter la phrase')}
           <details class="transcript"><summary>Afficher la phrase</summary><p class="en">${esc(sentence)}</p></details>
@@ -365,35 +366,69 @@
         || section.subs[0];
       const bank = C.bank(sub.id);
       const n = bank.length;
+      const aiMode = indexArg === 'ai';
+      const generated = aiMode ? C.loadGenerated(sub.id) : null;
       let index = Number.parseInt(indexArg, 10);
-      index = Number.isFinite(index) ? index - 1 : (last?.sub === sub.id ? last.i : 0);
+      index = Number.isFinite(index) ? index - 1 : (last?.sub === sub.id && last.i >= 0 ? last.i : 0);
       index = ((index % n) + n) % n;
-      C.setPref('lastTraining', { section: section.id, sub: sub.id, i: index });
+      if (!aiMode) C.setPref('lastTraining', { section: section.id, sub: sub.id, i: index });
 
       const href = (i) => `#/training/${section.id}/${sub.id}/${(((i % n) + n) % n) + 1}`;
-      current = { section: section.id, sub: sub.id, index, nextHref: href(index + 1) };
-      const exercise = RENDER[sub.id](bank[index]);
+      const generateButton = (label, primary = false) => `<button type="button" class="btn${primary ? ' btn-sec' : ''}" data-action="generate">${label}</button>`;
+      current = aiMode
+        ? { section: section.id, sub: sub.id, index: -1, ai: true, nextHref: null }
+        : { section: section.id, sub: sub.id, index, nextHref: href(index + 1) };
+
+      const nav = `
+        <nav class="switch" aria-label="Section">
+          ${C.SECTIONS.map((item) => `<a href="#/training/${item.id}" data-section="${item.id}" ${item.id === section.id ? 'aria-current="true"' : ''}><span class="dot" aria-hidden="true"></span>${item.id}</a>`).join('')}
+        </nav>
+        <nav class="subswitch" aria-label="Type d’exercice">
+          ${section.subs.map((item) => `<a href="#/training/${section.id}/${item.id}${aiMode ? '/ai' : ''}" ${item.id === sub.id ? 'aria-current="true"' : ''}>${esc(item.label)}</a>`).join('')}
+        </nav>`;
+
+      // Mode IA sans exercice déjà généré : on propose d'en créer un.
+      if (aiMode && !generated) {
+        return `
+          <div class="training" data-section="${section.id}">
+            ${nav}
+            <article class="sheet">
+              <header class="sheet-head">
+                <div><p class="kicker">${esc(sub.label)}</p><h2>Exercice généré par l’IA</h2></div>
+                <div class="sheet-tools"><a class="btn" href="${href(0)}">Exercices de la banque</a></div>
+              </header>
+              <p class="instructions">L’IA crée un exercice inédit sur un sujet tiré au hasard. Chaque exercice est vérifié avant d’être affiché ; la création prend en général 10 à 40 secondes.</p>
+              <div class="actions">${generateButton('Générer un exercice', true)}</div>
+              <div id="genStatus" class="gen-status" aria-live="polite"></div>
+              <div id="analysis" class="analysis" aria-live="polite"></div>
+            </article>
+          </div>`;
+      }
+
+      const exercise = RENDER[sub.id](aiMode ? generated.exercise : bank[index]);
+      const tools = aiMode
+        ? `<span class="ai-badge">Généré par l’IA</span>
+           <a class="btn" href="${href(0)}">Banque</a>
+           ${generateButton('Générer un autre')}`
+        : `<div class="pager">
+             <a href="${href(index - 1)}" aria-label="Exercice précédent">‹</a>
+             <span>${index + 1} / ${n}</span>
+             <a href="${href(index + 1)}" aria-label="Exercice suivant">›</a>
+           </div>
+           ${generateButton('Générer avec l’IA')}`;
 
       return `
         <div class="training" data-section="${section.id}">
-          <nav class="switch" aria-label="Section">
-            ${C.SECTIONS.map((item) => `<a href="#/training/${item.id}" data-section="${item.id}" ${item.id === section.id ? 'aria-current="true"' : ''}><span class="dot" aria-hidden="true"></span>${item.id}</a>`).join('')}
-          </nav>
-          <nav class="subswitch" aria-label="Type d’exercice">
-            ${section.subs.map((item) => `<a href="#/training/${section.id}/${item.id}" ${item.id === sub.id ? 'aria-current="true"' : ''}>${esc(item.label)}</a>`).join('')}
-          </nav>
+          ${nav}
           <article class="sheet" aria-labelledby="exerciseTitle">
             <header class="sheet-head">
               <div>
                 <p class="kicker">${esc(sub.label)}</p>
                 <h2 id="exerciseTitle">${esc(exercise.title)}</h2>
               </div>
-              <div class="pager">
-                <a href="${href(index - 1)}" aria-label="Exercice précédent">‹</a>
-                <span>${index + 1} / ${n}</span>
-                <a href="${href(index + 1)}" aria-label="Exercice suivant">›</a>
-              </div>
+              <div class="sheet-tools">${tools}</div>
             </header>
+            <div id="genStatus" class="gen-status" aria-live="polite"></div>
             <p class="instructions">${esc(exercise.instructions)}</p>
             ${exercise.body}
             <div id="analysis" class="analysis" aria-live="polite"></div>
@@ -474,7 +509,7 @@
           </div>
           <div class="panel">
             <h2>Analyse IA</h2>
-            <p>La transcription (Whisper) et la correction des textes passent par Cloudflare Workers AI. Ton texte et ton audio ne sont envoyés que lorsque tu demandes une analyse.</p>
+            <p>La création d’exercices, la transcription (Whisper) et la correction des textes passent par Cloudflare Workers AI. Ton texte et ton audio ne sont envoyés que lorsque tu demandes une analyse.</p>
             <div class="actions"><button type="button" class="btn btn-primary" data-action="test-ai">Tester la connexion</button></div>
             <div id="aiResult" class="analysis" aria-live="polite"></div>
           </div>
@@ -505,7 +540,7 @@
     if (!items.length) return `<p class="empty">${esc(emptyText)}</p>`;
     return `<ul class="history">${items.map((item) => `
       <li data-section="${esc(item.section)}">
-        <span><span class="dot" aria-hidden="true"></span>${esc(item.section)}, ${esc(C.subById(item.sub)?.label || item.sub)}</span>
+        <span><span class="dot" aria-hidden="true"></span>${esc(item.section)}, ${esc(C.subById(item.sub)?.label || item.sub)}${item.ai ? ' (IA)' : ''}</span>
         <span class="muted">${C.when(item.t)}</span>
         <strong>${typeof item.score === 'number' ? `${item.score}/30` : '—'}</strong>
       </li>`).join('')}</ul>`;
@@ -513,9 +548,35 @@
 
   /* ---------- Actions ---------- */
   const analysis = () => $('#analysis');
-  const record = (entry) => C.store.record({ section: current.section, sub: current.sub, i: current.index, ...entry });
+  const record = (entry) => C.store.record({
+    section: current.section, sub: current.sub, i: current.index, ...(current.ai ? { ai: true } : {}), ...entry
+  });
 
   const ACTIONS = {
+    async generate() {
+      const ctx = current;
+      const status = $('#genStatus');
+      const buttons = $$('[data-action="generate"]');
+      buttons.forEach((button) => { button.disabled = true; });
+      C.stopSpeaking();
+      C.cancelRecording();
+      status.innerHTML = C.loading('L’IA prépare un nouvel exercice et le vérifie… (10 à 40 secondes)');
+      status.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      try {
+        const { exercise } = await C.api.generate(ctx.sub);
+        C.saveGenerated(ctx.sub, exercise);
+        try { sessionStorage.removeItem(`toeflCoach.draft.${ctx.sub}.ai`); } catch { /* ignoré */ }
+        if (current !== ctx) return; // l'utilisateur a changé de page entre-temps
+        const target = `#/training/${ctx.section}/${ctx.sub}/ai`;
+        if (location.hash === target) render();
+        else location.hash = target;
+      } catch (error) {
+        if (current !== ctx) return;
+        status.innerHTML = C.message('bad', `<h3>Génération impossible</h3><p>${esc(error.message)}</p><p>Les exercices de la banque restent disponibles.</p>`);
+        buttons.forEach((button) => { button.disabled = false; });
+      }
+    },
+
     play(button) {
       const lines = audios[button.dataset.audio];
       if (!lines) return;
@@ -708,7 +769,8 @@
     'next-question'() {
       const { exercise } = current;
       if (current.step >= exercise.questions.length - 1) {
-        location.hash = current.nextHref;
+        if (current.ai) ACTIONS.generate();
+        else location.hash = current.nextHref;
         return;
       }
       C.stopSpeaking();
@@ -809,7 +871,7 @@
     }
   });
 
-  function draftKey() { return `toeflCoach.draft.${current.sub}.${current.index}`; }
+  function draftKey() { return `toeflCoach.draft.${current.sub}.${current.ai ? 'ai' : current.index}`; }
 
   function startClock() {
     current.clockStarted = true;
